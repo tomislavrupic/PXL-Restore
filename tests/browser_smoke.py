@@ -3,7 +3,9 @@ from pathlib import Path
 import tempfile, os, sys, threading
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from start import Mixer, ThreadingHTTPServer, Session
-from session import RATE
+from session import RATE, clock
+from bench.preview import render
+from test_pair import scene
 from playwright.sync_api import sync_playwright
 import numpy as np, soundfile as sf
 from contextlib import contextmanager
@@ -31,7 +33,19 @@ def check(browser,s,kind):
         p.goto(url)
         assert not errors,errors
         print(kind,p.title(),p.locator('#status').text_content())
-        assert p.locator('.strip').count()==4
+        if kind=='pair':
+            assert p.locator('.strip:visible').count()==3
+            assert p.locator('#music').is_hidden()
+            p.click('#prev')
+            assert p.evaluate("weights()[1]===1")
+            p.click('#diff')
+            assert p.evaluate("weights()[8]===1 && weights()[0]===-1")
+            p.click('#diff')
+            p.click('text=Flat')
+            assert p.evaluate("weights()[2]===1 && weights()[4]===1")
+            p.get_by_role('button',name='Restore',exact=True).click()
+        else:
+            assert p.locator('.strip').count()==4
         p.click('#play')
         wait_browser('span.length>0 && now()>100')
         p.click('#play')
@@ -43,7 +57,7 @@ def check(browser,s,kind):
             p.click('#play');wait_browser('span.length>0 && now()>from')
             p.click('#play')
         else:
-            p.click('#mono')
+            if kind!='pair':p.click('#mono')
             p.locator('.strip button').first.click()
             p.click('#save')
             p.locator('#download').wait_for(state='visible',timeout=30000)
@@ -51,10 +65,14 @@ def check(browser,s,kind):
             out=job.value.path()
             data,sr=sf.read(out,always_2d=True)
             assert sr==RATE and data.shape==(s.info["N"],2)
-            ref=s._read(0,s.info["N"])
+            if kind=='pair':
+                ref=np.repeat(sf.read(s.path.parent/'mix.wav',always_2d=True)[0],2,axis=1)
+                assert clock(out)==clock(s.path)
+            else:
+                ref=s._read(0,s.info["N"])
             err=np.max(abs(data-ref))
             print(kind,'print',data.shape,'max error',err)
-            assert err<=1.05/8388608.
+            assert err<=(1.6 if kind=='pair' else 1.05)/8388608.
             p.set_viewport_size({'width':393,'height':850})
             assert p.evaluate('innerWidth>=document.documentElement.scrollWidth')
         assert not errors,errors
@@ -67,6 +85,10 @@ with sync_playwright() as pw:
         file=Path(td)/'test.wav'
         sf.write(file,np.random.default_rng(42).normal(0,.02,(17*RATE,2)),RATE,subtype='PCM_24')
         check(browser,Session(file),'wav')
+        src=scene(Path(td),17*RATE+13)
+        folder=Path(td)/'pair'
+        render(src,None,('Boom','Close'),(1,12),(0,1),folder)
+        check(browser,Session(stems=folder),'pair')
         if os.getenv('PXL_ARCHIVE'):
             check(browser, Session(Path(os.environ['PXL_ARCHIVE'])), 'private')
     browser.close()

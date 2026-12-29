@@ -4,6 +4,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import webbrowser
 from session import Session
 
@@ -63,13 +65,54 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, nargs="?", help="48 kHz WAV or trusted original V09 ZIP")
     parser.add_argument("--layers", type=Path, help="Local directory of V07, H08 and V08 WAVs")
+    parser.add_argument("--stems", type=Path, help="Open a previously rendered 48 kHz boom/lav stem folder")
+    parser.add_argument("--list-tracks", action="store_true", help="Show file and recorder channel numbers, then exit")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pair", nargs=2, metavar=("BOOM", "LAV"), help="Calibrate and render a boom/lav pair")
+    mode.add_argument("--trio", nargs=3, metavar=("BOOM", "LAV_A", "LAV_B"), help="Render V06–V08 and open the layers")
+    mode.add_argument("--lavs", nargs=2, metavar=("LAV_A", "LAV_B"), help="Render a two-lav V06 mix")
+    for key in ["speech", "background", "region"]:
+        parser.add_argument("--" + key, type=float, nargs=2, metavar=("START_SEC", "END_SEC"))
+    parser.add_argument("--out", type=Path, help="New folder for local polyWAV renders")
     parser.add_argument("--no-browser", action="store_true", help="Print the local address only")
     args = parser.parse_args()
-    if args.source and args.layers:
-        parser.error("Choose either a single file or a layer folder")
+    if sum(value is not None for value in (args.source, args.layers, args.stems)) > 1:
+        parser.error("Choose a single input")
+    if not args.pair and (args.speech or args.background or args.region):
+        parser.error("--speech, --background and --region apply only to --pair")
+    render = args.pair or args.trio or args.lavs
+    if render and (not args.source or not args.out):
+        parser.error("Choose a source polyWAV and a new --out directory")
+    if args.out and not render:
+        parser.error("Choose --pair, --trio or --lavs")
     try:
-        source = Session(args.source, args.layers)
-    except (ValueError, OSError, RuntimeError) as e:
+        if args.list_tracks:
+            if not args.source or render:
+                parser.error("Use --list-tracks with just a source WAV")
+            from bench.preview import describe
+            describe(args.source)
+            return
+        if args.pair:
+            if not args.speech or not args.background:
+                parser.error("--pair needs --speech START END and --background START END in seconds")
+            from bench.preview import render as separate
+            gain = separate(args.source, None, args.pair, args.speech, args.background,
+                            args.out, args.region, progress=True)
+            print(f"Rendered 48 kHz stems. Shared gain {gain:.6f}.")
+            source = Session(stems=args.out)
+        elif args.trio or args.lavs:
+            if args.out.exists():
+                parser.error("Choose a fresh --out directory")
+            mix = args.out / "mix.wav"
+            cmd = [sys.executable, str(ROOT.parent / "research/boom/restore.py"),
+                   str(args.source), str(mix), "--channels", *render]
+            if args.trio:
+                cmd.extend(["--layers", str(args.out / "layers")])
+            subprocess.run(cmd, check=True)
+            source = Session(layers=args.out / "layers") if args.trio else Session(mix)
+        else:
+            source = Session(args.source, args.layers, args.stems)
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as e:
         parser.error(str(e))
     with ThreadingHTTPServer(("127.0.0.1", 0), Mixer) as server:
         server.source = source

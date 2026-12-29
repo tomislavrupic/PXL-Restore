@@ -77,7 +77,7 @@ class Bench(unittest.TestCase):
             tracks = {}
             for name in ("boom", "lav", "voice", "ambience", "late", "mix", "removed"):
                 rate, x = wavfile.read(p / "test" / (name + ".wav"))
-                self.assertEqual((rate, len(x)), (16000, 64000))
+                self.assertEqual((rate, len(x)), (48000, 192000))
                 self.assertTrue(np.isfinite(x).all())
                 self.assertLessEqual(np.max(abs(x)), .951)
                 np.testing.assert_array_equal(x, wavfile.read(p / "pair" / (name + ".wav"))[1])

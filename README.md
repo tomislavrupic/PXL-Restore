@@ -21,23 +21,27 @@ With no input, the mixer opens a 12-second calibration signal. Try **Room**, swi
 
 For an existing mono or stereo 48 kHz RIFF WAV, run `python start.py "/path/to/mix.wav"`. On a Mac, drag the WAV into Terminal after typing `python start.py ` to insert its path. This mode estimates low-level ambience from the centre of an existing mix. The Boom control needs the layers described below.
 
-## Process a multitrack interview
+## MixPre polyWAV at 48 kHz
 
-Use a synchronized 48 kHz poly WAV. Check channel order and polarity first. The three-channel path expects **boom, lav A, lav B**. Try a short excerpt first because analysis holds several copies in memory. Give each run a fresh destination.
+[MixPre setup, calibration and exports](docs/mixpre.md) · [Mac Codex handoff](AGENTS.md)
 
-```bash
-python research/boom/restore.py "/path/to/three-mics.wav" local/first/mix.wav --layers local/first/layers
-python start.py --layers local/first/layers
-```
-
-For two lavs, use the following commands. The first step treats the two channels as separate microphones. It stops at V06 because the later algorithms need a boom.
+Inspect each take first. Select one-based **file positions** or unique track names. The examples below assume boom in file slot 1 and two lavs in slots 2 and 3. Choose one render command and a fresh output directory.
 
 ```bash
-python research/boom/restore.py "/path/to/two-lavs.wav" local/second/mix.wav
-python start.py local/second/mix.wav
+TAKE="/path/to/take.WAV"
+python start.py "$TAKE" --list-tracks
+
+# Boom and two lavs, with lav continuity during boom mutes
+python start.py "$TAKE" --trio 1 2 3 --out local/first
+
+# Only the two lavs
+python start.py "$TAKE" --lavs 2 3 --out local/second
+
+# One stationary speaker, using actual background and speech intervals in seconds
+python start.py "$TAKE" --pair 1 3 --background 0 5 --speech 6 30 --region 5 35 --out local/third
 ```
 
-The Python pass already produces a stereo print. The browser lets you fine-tune it. A trusted original V09 session ZIP also opens directly with `python start.py "/path/to/session.zip"`. Audio and test clips stay local. Keep private recordings, sessions, guides, generated players and caches outside version control.
+The pair mode uses native 48 kHz analysis and separate faders for voice, ambience and late reverb. Reopen with `python start.py --stems local/third`. The trio renders comparison layers for the V09 controls below. Reopen with `python start.py --layers local/first/layers`. Rendered audio and source recordings stay local. A trusted original V09 session ZIP also opens with `python start.py "/path/to/session.zip"`.
 
 ## Listen before printing
 
@@ -49,7 +53,7 @@ The Python pass already produces a stereo print. The browser lets you fine-tune 
 | Distance and Width | Change direct sound and room balance independently of the stereo difference. Check the fold-down. |
 | Music Bleed | Load an [offline correction guide](offline-engine/README.md) for the exact print. Listen to the removed signal for recognizable speech. Singing can remain. |
 
-Monitor solos, reference checks, loops and Mono stay out of the export. Export captures one set of controls and mutes for the entire take. The output is stereo 48 kHz PCM24 BWF. A single gain trim limits the sample peak to −1 dBFS if necessary. The source frame count and BWF sample clock are retained. The multitrack pass omits original iXML and track labels. Keep the original ISOs and verify sync and channel mapping in your editor.
+Monitor solos, reference checks, loops and Mono stay out of the export. Export captures one set of controls and mutes for the entire take. The output is stereo 48 kHz PCM24 BWF. A single gain trim limits the sample peak to −1 dBFS if necessary. The source frame count and BWF sample clock are retained. New BWFs keep the source timecode rate and flag when available and use fresh track labels without copying production notes. Keep the original ISOs and verify sync and channel mapping in your editor.
 
 ## Development
 

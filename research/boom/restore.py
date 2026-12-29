@@ -1,61 +1,71 @@
 """Offline stereo audition of the V06–V08 lav and boom experiments."""
 import argparse
 from pathlib import Path
-import struct
-import warnings
+import sys
 import numpy as np
-from scipy.io import wavfile
+import soundfile as sf
 from scipy.ndimage import uniform_filter1d
 import lav
 import coherence
 import partials
 import calibrate
 
+# The command can be run from the project root or from research/boom.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import mixpre
+
 SR = 48000
 
 
-def load(path):
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message=r"Chunk \(non-data\) not understood.*", category=wavfile.WavFileWarning)
-        rate, x = wavfile.read(path)
-    if rate != SR or x.ndim != 2 or x.shape[1] not in (2, 3) or len(x) < SR // 4:
-        raise ValueError("Expected at least 250 ms of 48 kHz audio, two or three channels")
-    if x.dtype.kind == 'i':
-        x = x.astype('f') / float(2**(8*x.dtype.itemsize-1))
-    elif x.dtype.kind == 'f':
-        x = x.astype('f')
-    else:
-        raise ValueError("Expected signed PCM or float WAV")
-    if not np.isfinite(x).all() or abs(x).max() > 1:
-        raise ValueError("Check finite levels and trim input to digital full scale")
+def indices(names, channels=None):
+    """Resolve the requested mic roles to one-based physical file positions."""
+    if channels is None:
+        if len(names) not in (2, 3):
+            raise ValueError("Specify --channels BOOM LAV_A LAV_B or --channels LAV_A LAV_B")
+        return list(range(1, len(names) + 1))
+    if len(channels) not in (2, 3):
+        raise ValueError("Select exactly two lavs, optionally preceded by one boom")
+    chosen = [mixpre.resolve(names, item) for item in channels]
+    if len(set(chosen)) != len(chosen):
+        raise ValueError("Each microphone must use a distinct source channel")
+    return chosen
+
+
+def load(path, channels=None, *, metadata=None):
+    """Decode only the selected lanes into a persistent float32 buffer."""
+    meta = metadata if metadata is not None else mixpre.read_metadata(path)
+    chosen = np.asarray(indices(meta.names, channels)) - 1
+    with sf.SoundFile(path) as src:
+        if src.samplerate != SR or src.frames < SR // 4:
+            raise ValueError("Expected at least 250 ms of 48 kHz audio")
+        if src.subtype not in ("PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"):
+            raise ValueError("Expected signed PCM or float WAV")
+        if (src.frames, src.channels) != (meta.frames, meta.channels):
+            raise ValueError("Audio length or channel count disagrees with WAV metadata")
+        x = np.empty((src.frames, len(chosen)), dtype='f')
+        pos = 0
+        for data in src.blocks(blocksize=SR, dtype='float32', always_2d=True):
+            block = data[:, chosen]
+            if not np.isfinite(block).all() or abs(block).max() > 1:
+                raise ValueError("Check finite levels and trim selected tracks to digital full scale")
+            x[pos:pos+len(block)] = block
+            pos += len(block)
+        if pos != len(x):
+            raise ValueError("Unexpected end of WAV data")
     return x
 
 
 def time_reference(path):
-    """Read only the BWF sample clock. Leave identifying chunks out of the mix."""
-    with open(path, 'rb') as src:
-        head = src.read(12)
-        if head[:4] != b'RIFF' or head[8:] != b'WAVE':
-            raise ValueError("Use conventional little-endian RIFF WAV")
-        while len(chunk := src.read(8)) == 8:
-            tag, size = struct.unpack('<4sI', chunk)
-            if tag == b'bext' and size >= 346:
-                src.seek(338, 1)
-                return struct.unpack('<Q', src.read(8))[0]
-            src.seek(size + (size & 1), 1)
-    return None
+    """Read the input BWF sample clock using the shared MixPre parser."""
+    return mixpre.read_metadata(path).origin
 
 
-def write24(path, base, correction, scale, stamp):
+def write24(path, base, correction, scale, stamp, fps=None, flag="NDF"):
     """Quantize the correction once for both channels to keep L minus R stable."""
-    fmt = struct.pack('<4sIHHIIHH', b'fmt ', 16, 1, 2, SR, 6*SR, 6, 24)
-    if stamp is not None:
-        fmt += b'bext' + struct.pack('<I', 602) + bytes(338) + struct.pack('<Q', stamp) + bytes(256)
-    size = 6 * len(base)
-    if size + len(fmt) + 12 > 0xffffffff:
-        raise ValueError("Split the source into smaller RIFF recordings")
+    header = mixpre.header(len(base), stamp or 0, fps, flag, channels=2, bits=24,
+                           labels=("Mix L", "Mix R"))
     with open(path, 'xb') as out:
-        out.write(b'RIFF'+struct.pack('<I',size+len(fmt)+12)+b'WAVE'+fmt+b'data'+struct.pack('<I',size))
+        out.write(header)
         for i in range(0, len(base), 10*SR):
             sl = slice(i,i+10*SR)
             pcm = np.rint(base[sl].astype('d')*scale)
@@ -83,6 +93,12 @@ def render(raw, stage=8, premix=None, predict=False):
     if stage == 6 or raw.shape[1] == 2:
         return base, changes
     gate = active(raw[:, 0])
+    if not gate.any():
+        print("Boom inactive. Keeping the two-lav mix in all requested layers.")
+        changes["V07"] = changes["V06"]
+        if stage == 8:
+            changes.update(H08=changes["V06"], V08=changes["V06"])
+        return base, changes
     mid = base.mean(axis=1)
     change = np.zeros_like(mid)
     changes['V07'] = change
@@ -114,6 +130,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path, help='48 kHz WAV, boom then two lavs, or two lavs alone')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--channels', nargs='+', metavar='TRACK',
+                        help='One-based file positions or unique labels in boom, lav A, lav B order. '
+                             'For two lavs alone supply just lav A and lav B.')
     parser.add_argument('--stage', type=int, choices=[6,7,8], default=8)
     parser.add_argument('--predict', action='store_true', help='Fit the optional paired lav predictor')
     parser.add_argument('--premix', type=Path, help='Use a synchronized stereo premix for the V06 base')
@@ -121,11 +140,18 @@ def main():
     a = parser.parse_args()
     if a.output.exists():
         parser.error("Choose a new output file")
-    stamp = time_reference(a.input)
-    raw = load(a.input)
+    try:
+        meta = mixpre.read_metadata(a.input)
+        chosen = indices(meta.names, a.channels)
+        raw = load(a.input, a.channels, metadata=meta)
+        premix = load(a.premix) if a.premix else None
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.error(str(exc))
+    roles = ("boom", "lav A", "lav B")[-len(chosen):]
+    print("Source tracks:", ", ".join(f"{role} = {i}" for role, i in zip(roles, chosen)))
     if raw.shape[1] == 2 and a.stage != 6:
         print("Two lavs detected. Using V06 only.")
-    base, changes = render(raw, a.stage, load(a.premix) if a.premix else None, a.predict)
+    base, changes = render(raw, a.stage, premix, a.predict)
     peak = max(float(abs(base[i:i+SR]+d[i:i+SR,None]).max())
                for d in changes.values() for i in range(0, len(base), SR))
     if not np.isfinite(peak):
@@ -141,7 +167,7 @@ def main():
         parser.error("Choose fresh outputs")
     for path, correction in paths.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        write24(path, base, correction, scale, stamp)
+        write24(path, base, correction, scale, meta.origin, meta.fps, meta.flag)
     print("Rendered", len(base), "frames at 48 kHz · gain", round(20*np.log10(scale/2**23), 3), "dB")
 
 

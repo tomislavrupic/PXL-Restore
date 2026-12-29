@@ -26,6 +26,13 @@ button:hover{filter:brightness(.94)}button:active{transform:translateY(1px)}butt
 @media(max-width:440px){header small{white-space:nowrap;font-size:10px;letter-spacing:0}header h1{font-size:19px;white-space:nowrap}header{gap:7px}header h1 b{margin-right:6px}header button{white-space:nowrap}}
 @media(max-width:365px){header small{font-size:9px}header h1{font-size:17px}header{gap:3px}header button{font-size:11px;padding:7px 5px}}
 @media(max-width:343px){header small{display:none}.playrow{flex-wrap:wrap}}
+.pair #music,.pair .knobs .row,.pair .strip:nth-child(4),.pair #mono,.pair .nonpair{display:none}
+.pair .controls{grid-template-columns:1fr}
+.pair .knobs{padding:10px 0}
+.pair .bank{max-width:560px;width:100%;margin:auto}
+.pair .buttons{gap:10px}
+.pair #pairnote{display:block}
+#pairnote{display:none}
 </style>
 <main><header><h1><b></b>PXL / RESTORE</h1><small>LOCAL &nbsp; / &nbsp; V09</small><button id="save">Export full mix</button></header>
 <div id=job hidden><div class=row><span id=progress></span><button id=cancel class=push>Cancel</button><a id=download hidden>Save WAV ↓</a></div><progress></progress></div>
@@ -55,14 +62,26 @@ button:hover{filter:brightness(.94)}button:active{transform:translateY(1px)}butt
 <footer><span id=source>00:00.0</span><span>48 kHz · 24-bit</span><span>PIXEL RECORDS</span></footer>
 <details><summary>Mix & export notes</summary>
 <p>Choose a passage to loop it. Tap the waveform to seek. Drag vertically or use the arrow keys to adjust controls. Double-click to reset. S solos a layer and M mutes it.</p>
-<p>The centre splits into complementary dialogue and ambience estimates. In WAV mode a level-based estimate assigns quiet centre detail to ambience. Stereo difference follows ambience. Early and Late model reflections from the voice. Distance adjusts the direct signal and returns. Mute a return to silence it fully. Width scales Side.</p>
-<p>With matching layers, Boom blends harmonic processing with the boom-guided tone curve. V07 and H08 audition earlier passes. Reference, Mono, Solo difference and the solo buttons affect monitoring only. Solo difference plays the reference minus the current mix.</p>
+<p id="pairnote">The three faders use the estimated voice with early reflections, background and late reverb from the selected pair. Flat recombines the boom. Boom and Lav are references. Solo difference plays the boom minus your current balance. The stereo export carries the same signal on both channels.</p>
+<p class="nonpair">The centre splits into complementary dialogue and ambience estimates. In WAV mode a level-based estimate assigns quiet centre detail to ambience. Stereo difference follows ambience. Early and Late model reflections from the voice. Distance adjusts the direct signal and returns. Mute a return to silence it fully. Width scales Side.</p>
+<p class="nonpair">With matching layers, Boom blends harmonic processing with the boom-guided tone curve. V07 and H08 audition earlier passes. Reference, Mono, Solo difference and the solo buttons affect monitoring only. Solo difference plays the reference minus the current mix.</p>
 <p>Export snapshots one balance, mutes and any active guide for the entire file. It applies a single trim above −1 dBFS. The stereo BWF keeps the original sample count and sample clock where present. Keep the tab open until Save WAV appears.</p></details></main>
 <script src="/session.js"></script>
 <script>
 const {P,N,O,env}=info, count=Math.ceil(N/P)
 
 const $=s=>document.querySelector(s),rate=48000,base=[0,0,-61,-61,100,0,100],scenes=[base,[1,-14,-61,-61,100,0,65],[-1,7,1,-3,90,33,120],[0,13,-4,2,100,18,210]],labels=['Dialogue','Ambience','Early','Late','Boom','Distance','Width'],max=[6,24,15,18,100,100,250],min=[-61,-61,-61,-61,0,0,0]
+if(info.pair){
+ document.querySelector('main').classList.add('pair')
+ base.splice(0,7,0,-15,-6,-61,100,0,100)
+ scenes.splice(1,3,[0,-6,-3,-61,100,0,100],[0,-61,-61,-61,100,0,100],[0,0,0,-61,100,0,100])
+ labels.splice(0,3,'Voice','Ambience','Late')
+ const buttons=document.querySelectorAll('.presets button')
+ ;['Restore','Light','Dry','Flat'].forEach((label,i)=>buttons[i].textContent=label)
+ $('#prev').textContent='Lav ref'
+ $('#h08').hidden=true
+ $('#ref').textContent='Boom ref'
+}
 let vals=base.slice(),mute=[],solo=[],mode='',mono=false,loop=false,idx=0,ctx,an,tracks=[],data,peaks=[],pos=0,running=false,t0=0,request=0,cache={},ready=true
 let setText=(s,v)=>$(s).textContent=v, active=(el,v)=>{el.classList.toggle('on',!!v);el.setAttribute('aria-pressed',!!v)}
 const db=v=>v<=-61?0:10**(v/20)
@@ -192,6 +211,13 @@ $('#clear').onclick=()=>loadGuide(null)
 function weights(print=false){
  let u=vals.map((v,i)=>!mute[i]&&(print||!solo.some(Boolean)||solo[i])?1:0),d=vals[5]/100,w=vals[6]/100,
  g=u[0]*db(vals[0]-d*5),a=u[1]*db(vals[1]),e=u[2]*(db(vals[2])+d*1.6),r=u[3]*(db(vals[3])+d*d*2)
+ if(info.pair){
+  const level=i=>u[i]*db(vals[i])
+  let v=[level(0),0,level(1),0,level(2),0,0,0,0,0]
+  if(!print&&mode==='diff'){v=v.map(x=>-x);v[8]=1}
+  else if(!print&&mode){v.fill(0);v[mode==='prev'?1:8]=1}
+  return v
+ }
  let v=[g,g*(1-vals[4]/100),a-g,a*w,e,e*w,r,r*w,0,armed?g*amount:0],b=[1,0,0,1,0,0,0,0,0,0]
  if(!print&&mode==='diff')v=v.map((x,i)=>b[i]-x)
  else if(!print&&mode){v=b;if(mode==='prev')v[8]=1;if(mode==='h08')v[1]=1}
@@ -218,7 +244,7 @@ function update(){
  for(let m of ['prev','h08','diff','ref'])active($('#'+m),mode===m)
  active($('#mono'),mono);active($('#loop'),loop)
  document.querySelectorAll('.presets button').forEach((bt,i)=>active(bt,i<4&&!mode&&!(i===0&&guide&&armed&&amount>0)&&!solo.some(Boolean)&&!mute.some(Boolean)&&vals.every((x,k)=>scenes[i][k]===x)))
- if(ready)setText('#status',({ref:'REFERENCE',prev:'V07 ORIGINAL',h08:'H08 ONLY',diff:'BASE − MIX'})[mode]||(solo.some(Boolean)?'SOLO':mute.filter(Boolean).length===4?'MUTED':'LIVE MIX'))
+ if(ready)setText('#status',({ref:'REFERENCE',prev:info.pair?'LAV REFERENCE':'V07 ORIGINAL',h08:'H08 ONLY',diff:info.pair?'BOOM − MIX':'BASE − MIX'})[mode]||(solo.some(Boolean)?'SOLO':mute.filter(Boolean).length===(info.pair?3:4)?'MUTED':'LIVE MIX'))
 }
 document.querySelectorAll('.presets button').forEach((bt,i)=>bt.onclick=()=>{if(labMode)selectTest(0);vals=(scenes[i]||base).slice();mute=[];solo=[];mode='';if(i===4){mono=false;resetBleed()}else if(!i){armed=false;only=false;}update()})
 for(let m of ['prev','h08','diff','ref'])$('#'+m).onclick=()=>{only=false;mode=mode===m?'':m;update()}
@@ -235,7 +261,7 @@ for(const fraction of [0,.5,1]){
 $('progress').max=count
 setText('#end',time(N));setText('#source',time(N));setText('small.wide','/ '+time(N))
 if(!info.packed)$('.modebar').style.display='none'
-if(!info.layers){
+if(!info.layers&&!info.pair){
  $('#prev').hidden=true;$('#h08').hidden=true
  const el=$('.knob');el.style.opacity='.45';el.inert=true
  el.title='Load a layer folder to enable Boom'
@@ -244,7 +270,7 @@ if(!info.layers){
 }
 let from=0,to=N,anchor=0,span=[],busy=false,serial=0,loader,waiting=false,last=0
 function time(n,decimal=true){let s=Math.floor(n/rate);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')+(decimal?'.'+Math.floor(n%rate/4800):'')}
-function packet(i,file=guide){return {packed:info.packed,correction:file?file.slice(16+2*i*P,16+2*Math.min(N,(i+1)*P)):null,i,n:Math.min(P,N-i*P),off:i?O:0}}
+function packet(i,file=guide){return {packed:info.packed,pair:!!info.pair,correction:file?file.slice(16+2*i*P,16+2*Math.min(N,(i+1)*P)):null,i,n:Math.min(P,N-i*P),off:i?O:0}}
 function now(){
  if(!running)return pos
  let x=pos
@@ -315,7 +341,7 @@ function frame(){
  for(let i=0;i<=12;i++)pen.fillRect(i*w/12,6,1,h-12)
  for(let i=0;i<k;i++){let p=0;for(let j=Math.floor((from+i*(to-from)/k)/4800);j<Math.ceil((from+(i+1)*(to-from)/k)/4800);j++)p=Math.max(p,env[j]||0)
  let a=Math.max(1,p/255*(h/2-8));pen.fillStyle=i/k<x?'#ff7843':'#93e6cb';pen.fillRect(i*w/k,h/2-a,2,2*a)}
- pen.fillStyle='#fff';pen.fillRect(w*x,5,1.5,h-10);setText('#clock',time(n));canvas.setAttribute('aria-valuenow',(n/rate).toFixed(1));setText('#zone',info.demo?'TEST SIGNAL':idx?'AUDITION':info.layers?'BOOM + LAV LAYERS':'LOCAL WAV')
+ pen.fillStyle='#fff';pen.fillRect(w*x,5,1.5,h-10);setText('#clock',time(n));canvas.setAttribute('aria-valuenow',(n/rate).toFixed(1));setText('#zone',info.demo?'TEST SIGNAL':idx?'AUDITION':info.pair?'BOOM + LAV · 48 kHz':info.layers?'BOOM + LAV LAYERS':'LOCAL WAV')
  let peak=0;if(running||trialNodes.length){an.getFloatTimeDomainData(samples);for(let v of samples)peak=Math.max(peak,Math.abs(v))}
  $('#peak i').style.width=Math.min(100,100*Math.sqrt(peak))+'%';$('#peak i').style.background=peak>=1?'red':'var(--mint)'
 }
@@ -324,7 +350,7 @@ function header(){
  let s=atob(info.header),key=s.match(/<FILE_UID>([^<]+)/)[1],uid='PXL-'+Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('').slice(0,key.length-4)
  s=s.split(key).join(uid)
  let u=Uint8Array.from(s,x=>x.charCodeAt(0));u.fill(0,20,276)
- u.set(new TextEncoder().encode('sNOTE=PXL Restore V09. Bleed '+(guide&&armed?Math.round(amount*100):0)+'%. '+vals.join(',')+' Mute '+[0,1,2,3].map(i=>+!!mute[i]).join('')+'\r\n'),20)
+ u.set(new TextEncoder().encode('sNOTE=PXL Restore V09. '+(info.pair?'Pair. ':'')+'Bleed '+(guide&&armed?Math.round(amount*100):0)+'%. '+vals.join(',')+' Mute '+[0,1,2,3].map(i=>+!!mute[i]).join('')+'\r\n'),20)
  return u
 }
 let writer,url

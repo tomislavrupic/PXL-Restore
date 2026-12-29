@@ -119,32 +119,54 @@ br, lr, _ = _responses()
 
 
 def _spectra(x, n, hop):
-    """Mean auto- and cross-spectra for a 2 x samples (boom, lav) array."""
-    if x.ndim != 2 or x.shape[0] != 2 or x.shape[1] < n or not np.isfinite(x).all():
+    """Mean auto- and cross-spectra with bounded FFT workspace."""
+    if x.ndim != 2 or x.shape[0] != 2 or x.shape[1] < n:
         raise ValueError(f"Expected two finite channels of at least {n} samples")
+    batch_samples = 2**19
+    for start in range(0, x.shape[1], batch_samples):
+        if not np.isfinite(x[:, start:start + batch_samples]).all():
+            raise ValueError("Both microphone signals must be finite")
     frames = np.lib.stride_tricks.sliding_window_view(x, n, axis=-1)[:, ::hop]
     window = np.hanning(n)
-    b, l = rfft(frames * window, axis=-1)
-    return np.array([
-        np.mean(np.abs(b) ** 2, axis=0),
-        np.mean(np.abs(l) ** 2, axis=0),
-        np.mean(b * l.conj(), axis=0),
-    ]) / np.sum(window * window)
+    channels = n // 2 + 1
+    bb, ll = np.zeros(channels), np.zeros(channels)
+    bl = np.zeros(channels, dtype=complex)
+    batch = max(1, batch_samples // n)
+    count = frames.shape[1]
+    for start in range(0, count, batch):
+        boom, lav = rfft(frames[:, start:start + batch] * window, axis=-1)
+        # Keep the original frame summation order independent of batch size.
+        cross = boom * lav.conj()
+        for b, l, c in zip(boom, lav, cross):
+            bb += np.abs(b)**2
+            ll += np.abs(l)**2
+            bl += c
+    return np.array([bb / count, ll / count, bl / count]) / np.sum(window * window)
 
 
-def learn(cal, pause):
+def learn(cal, pause, rate=fs):
     """Fit fixed offline filters from a speech mixture and a speech-free interval.
 
-    Both inputs have two synchronous channels at 16 kHz, in boom/lav order.
-    Use the same input gains for calibration, room tone and the evaluation.
+    Both inputs have two synchronous channels at 16 or 48 kHz, in boom/lav
+    order. Use the same input gains for calibration, room tone and evaluation.
+    All FFTs and filters operate directly at the supplied sample rate.
     """
-    n = 16_384
-    noise = _spectra(pause, 1024, 256)
+    if rate not in (fs, 48_000):
+        raise ValueError("The fixed filter requires 16000 or 48000 Hz")
+    scale = int(rate) // fs
+    # Keep frequency spacing and physical time spans identical at both rates.
+    n, noise_n = 16_384 * scale, 1024 * scale
+    noise = _spectra(pause, noise_n, noise_n // 4)
+    speech = _spectra(cal, n, n // 8)
+    if scale != 1:
+        # Keep power per Hz relative to the original regularization floors.
+        noise /= scale
+        speech /= scale
     nb, nl, nbl = [
-        np.interp(np.arange(n // 2 + 1) / 16, np.arange(513), a)
+        np.interp(np.arange(n // 2 + 1) / 16, np.arange(noise_n // 2 + 1), a)
         for a in noise
     ]
-    b, l, bl = _spectra(cal, n, n // 8)
+    b, l, bl = speech
 
     # Estimate the relative speech transfer function using an instrumental
     # variable with a spatial null for the observed background.
@@ -158,12 +180,13 @@ def learn(cal, pause):
     h = irfft(cross_b * cross_l.conj() / den**2)
 
     # Window the estimated impulse around the strongest path. The transition
-    # into the estimated late response spans 470–590 samples after that peak.
+    # into the estimated late response spans 29.375–36.875 ms after that peak.
     k = np.arange(len(h))
     k[k > n // 2] -= n
     peak = k[np.argmax(abs(h))]
-    h *= np.interp(k - peak, [-45, -16, 440, 850, 1550, 2600], [0, 1, 1, 1, .78, 0])
-    h_late = h * np.interp(k - peak, [470, 590], [0., 1.])
+    lag = (k - peak) / scale  # envelope knots are specified in 16 kHz samples
+    h *= np.interp(lag, [-45, -16, 440, 850, 1550, 2600], [0, 1, 1, 1, .78, 0])
+    h_late = h * np.interp(lag, [470, 590], [0., 1.])
     H = rfft(h)
     H_late = rfft(h_late)
 
@@ -180,7 +203,11 @@ def learn(cal, pause):
 
 
 def apply(X, coeff):
-    """Return voice including early reflections, ambience and late reverb."""
+    """Return voice including early reflections, ambience and late reverb.
+
+    For block rendering include len(coeff[0]) // 2 guard samples on both
+    sides (clamped at file boundaries) and discard the guards after filtering.
+    """
     b, l = X
     g, h, q, j = coeff
 

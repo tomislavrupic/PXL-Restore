@@ -1,15 +1,15 @@
 """Audio sources for the loopback mixer. All positions are in 48 kHz frames."""
 import base64
-import datetime
 import json
 from pathlib import Path
 import re
-import secrets
 import struct
 import zipfile
 
 import numpy as np
 import soundfile as sf
+
+import mixpre
 
 RATE = 48000
 BLOCK = 16 * RATE
@@ -26,49 +26,14 @@ def fingerprint(x):
 
 def clock(path):
     """Retain the sample clock and optional frame rate. Discard identifying metadata."""
-    origin, fps, flag = 0, None, "NDF"
-    with Path(path).open("rb") as f:
-        if f.read(4) != b"RIFF" or len(f.read(4)) != 4 or f.read(4) != b"WAVE":
-            raise ValueError("Expected standard RIFF WAV")
-        while len(head := f.read(8)) == 8:
-            tag, size = struct.unpack("<4sI", head)
-            end = f.tell() + size + size % 2
-            if tag == b"bext" and size >= 346:
-                origin = struct.unpack_from("<Q", f.read(346), 338)[0]
-            if tag == b"iXML":
-                payload = f.read(min(size, 1 << 20))
-                rate = re.search(rb"<TIMECODE_RATE>\s*([0-9]{1,6}/[0-9]{1,5})\s*</TIMECODE_RATE>", payload)
-                if rate:
-                    fps = rate[1].decode("ascii")
-                    if re.search(rb"<TIMECODE_FLAG>\s*DF\s*</TIMECODE_FLAG>", payload):
-                        flag = "DF"
-            f.seek(end)
-    return origin, fps, flag
+    meta = mixpre.read_metadata(path)
+    return meta.origin, meta.fps, meta.flag
 
 
 def header(n, origin=0, fps=None, flag="NDF"):
-    """Build a clean BWF header and optional iXML speed metadata."""
-    def chunk(name, body):
-        return name + struct.pack("<I", len(body)) + body + bytes(len(body) % 2)
-    if not 0 < n < (2**32 - 4096) // 6:
-        raise ValueError("Output must fit one nonempty PCM24 RIFF file")
-    uid = "PXL-" + secrets.token_hex(13)
-    now = datetime.datetime.now(datetime.timezone.utc)
-    bext = (b"PXL Restore".ljust(256, b"\0") + b"Pixel Records".ljust(32, b"\0")
-            + uid.encode().ljust(32, b"\0") + now.strftime("%Y-%m-%d%H:%M:%S").encode()
-            + struct.pack("<QH", origin, 1) + bytes(254))
-    speed = (f"<TIMECODE_RATE>{fps}</TIMECODE_RATE><TIMECODE_FLAG>{flag}</TIMECODE_FLAG>"
-             if fps else "")
-    xml = (f'<BWFXML><IXML_VERSION>1.5</IXML_VERSION><FILE_UID>{uid}</FILE_UID>'
-           f'<SPEED>{speed}<FILE_SAMPLE_RATE>48000</FILE_SAMPLE_RATE>'
-           f'<AUDIO_BIT_DEPTH>24</AUDIO_BIT_DEPTH><TIMESTAMP_SAMPLE_RATE>48000</TIMESTAMP_SAMPLE_RATE>'
-           f'<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>{origin >> 32}</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>'
-           f'<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>{origin % 2**32}</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>'
-           '</SPEED></BWFXML>')
-    chunks = (b"WAVE" + chunk(b"bext", bext) + chunk(b"iXML", xml.encode()) +
-              chunk(b"fmt ", struct.pack("<HHIIHH", 1, 2, RATE, RATE*6, 6, 24)) +
-              b"data" + struct.pack("<I", n*6))
-    return base64.b64encode(b"RIFF" + struct.pack("<I", len(chunks) + n*6) + chunks).decode()
+    """Base64 RIFF header for the browser's stereo PCM24 writer."""
+    raw = mixpre.header(n, origin, fps, flag, labels=["Mix L", "Mix R"])
+    return base64.b64encode(raw).decode()
 
 
 def calibration():
@@ -91,7 +56,10 @@ def stereo(x):
 
 
 class Session:
-    def __init__(self, path=None, layers=None):
+    def __init__(self, path=None, layers=None, stems=None):
+        if sum(v is not None for v in (path, layers, stems)) > 1:
+            raise ValueError("Choose only one WAV, ZIP, layer folder or stem folder")
+        self.stems = None
         self.archive = None
         self.audio = None
         self.extras = []
@@ -99,6 +67,13 @@ class Session:
         if path and path.suffix.lower() == ".zip":
             self._private(path)
             return
+        if stems:
+            # Packet order for native boom/lav sessions. Reference tracks never
+            # replace an estimated stem during export.
+            self.stems = [Path(stems) / (name + ".wav")
+                          for name in ("voice", "lav", "ambience", "late", "boom")]
+            path = self.stems[-1]
+            self.info["pair"] = True
         if layers:
             path = layers / "V08.wav"
             self.extras = [layers / f"{stem}.wav" for stem in ("H08", "V07")]
@@ -106,13 +81,19 @@ class Session:
         if path:
             f = sf.info(path)
             if f.format not in ("WAV","WAVEX") or f.channels not in (1, 2) or f.samplerate != RATE:
-                raise ValueError("Use a mono or stereo 48 kHz WAV. Prepare poly WAVs with research/boom first.")
+                raise ValueError("Use --list-tracks to inspect a polyWAV and select microphone roles.")
             for extra in self.extras:
                 g = sf.info(extra)
                 if g.frames != f.frames or g.samplerate != RATE or g.channels != 2:
                     raise ValueError("Layer lengths, channels and rates must match")
             n = f.frames
             meta = clock(path)
+            if self.stems:
+                for stem in self.stems:
+                    g = sf.info(stem)
+                    if ((g.frames, g.samplerate, g.channels, g.subtype) != (n, RATE, 1, "FLOAT")
+                            or clock(stem) != meta):
+                        raise ValueError("Use matching float32 mono stems with one 48 kHz sample clock")
         else:
             self.audio = calibration()
             n = len(self.audio)
@@ -164,6 +145,14 @@ class Session:
         if self.archive:
             return self.archive.read(self.packets[i])
         start, end = max(0, i*BLOCK-OVERLAP), min((i+1)*BLOCK, n)
+        if self.stems:
+            lanes = np.stack([sf.read(p, start=start, frames=end-start, dtype="float32")[0]
+                              for p in self.stems])
+            if not np.isfinite(lanes).all() or np.max(np.abs(lanes)) > 1:
+                raise ValueError("Invalid stem levels")
+            if not np.allclose(lanes[0] + lanes[2] + lanes[3], lanes[4], rtol=0, atol=5e-7):
+                raise ValueError("The estimated stems do not reconstruct this boom")
+            return lanes.astype("<f4", copy=False).tobytes()
         x = self._read(start, end-start)
         mid = x.mean(axis=1)
         side = (x[:,0]-x[:,1]) * .5

@@ -18,10 +18,16 @@ function unpack(buf,n){
  }}
  return x})
 }
-function layers(buf,n,off,packed){
+function layers(buf,n,off,packed,pair=false){
  const length=n+off
  if(!packed&&buf.byteLength!==length*5*4)throw Error('Incomplete audio')
  let [m,s,h,b,a]=packed?unpack(buf,length):Array.from({length:5},(_,k)=>new Float32Array(buf,4*k*length,length))
+ if(pair){
+  // Native packets carry voice, lav, ambience, late and the original boom.
+  // Leave the normal mixer's side and modeled reflection lanes silent.
+  const zero=new Float32Array(n)
+  return [m,s,h,zero,b,zero,zero,zero,a].map(x=>x===zero?x:x.subarray(off))
+ }
  let len=m.length,early=new Float32Array(len),es=new Float32Array(len),late=new Float32Array(len),ls=new Float32Array(len)
  let z=0
  for(let j=0;j<len;j++){
@@ -60,7 +66,7 @@ async function fetchBlock(i){
 }
 onmessage=async({data:t})=>{
  try{
- let data=layers(await fetchBlock(t.i),t.n,t.off,t.packed)
+ let data=layers(await fetchBlock(t.i),t.n,t.off,t.packed,t.pair)
  let delta=new Float32Array(t.n)
  if(t.correction){
   let pcm=new Int16Array(await t.correction.arrayBuffer())

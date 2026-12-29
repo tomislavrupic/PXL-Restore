@@ -48,23 +48,9 @@ cmp bench/audio/PXL-Venue-Test.wav bench/output/PXL-Venue-Test.wav
 
 The two experiment scripts write to the ignored `bench/output/` directory. The mixer refresh script replaces the embedded PCM in `mixer.html`. The two reference WAVs were matched byte for byte with Python 3.12, NumPy 2.3.5 and SciPy 1.17.0 on Linux. Different speech synthesis versions and floating-point libraries may change samples.
 
-## Try a synchronized interview excerpt locally
+## Process your own 48 kHz polyWAV
 
-Use a short mono pair with matching start, length and sample rate, or a polyphonic WAV with separate microphone channels. Supply the actual time ranges in seconds for one person speaking and for the same background without dialogue. Keep mic positions and gains stable. Start with about 20–30 seconds of speech and several seconds of background. A short fit can identify the delay but still colour the voice.
-
-```sh
-# Separate mono files with the first 5 seconds free of dialogue
-python bench/preview.py bench/local/boom.wav bench/local/lav.wav \
-    --background 0 5 --speech 6 30 --out bench/local/test-01
-
-# Alternate input with boom on channel 3 and lav on channel 5, counted from 1
-python bench/preview.py bench/local/take.wav --channels 3 5 \
-    --background 0 5 --speech 6 30 --out bench/local/test-02
-```
-
-The output is seven aligned mono float32 WAVs at **16 kHz for audition only**. All files share one safety trim. The microphone references are `boom` and `lav`. The three estimates `voice + ambience + late` sum to the boom. The default `mix + removed` also sums to the boom. Recombination checks arithmetic and timing. It cannot certify isolated stems. Compare voice quality against the cleaner microphone at matched dialogue level.
-
-The preview refuses to overwrite an existing output directory. It does not preserve BWF timecode, compensate independent clock drift or track a moving speaker. Keep full-resolution originals and production outputs private.
+Follow the [MixPre workflow](../docs/mixpre.md). The real-file path in `preview.py` now works directly at 48 kHz and writes timed 32-bit float stems plus a mono PCM24 BWF print. Use `python start.py --stems local/pair` to reopen a render. This replaces the old 16 kHz file preview. The synthetic comparisons above keep their original 16 kHz inputs and settings.
 
 ## How the filter works
 
