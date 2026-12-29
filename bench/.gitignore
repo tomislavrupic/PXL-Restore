@@ -1,0 +1,20 @@
+/output/
+/local/
+/.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# Keep field recordings and exported audio out of the public tree.
+*.[Ww][Aa][Vv]
+*.[Bb][Ww][Ff]
+*.pcm
+*.f32
+*.aif*
+*.flac
+*.m4a
+*.mp3
+*.bin
+!/audio/PXL-Boom-Lav-AB.wav
+!/audio/PXL-Venue-Test.wav
+!/fixtures/learn.wav
+!/fixtures/sample.wav

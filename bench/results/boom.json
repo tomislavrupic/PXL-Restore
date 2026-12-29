@@ -1,0 +1,22 @@
+{
+  "sample_rate_hz": 16000,
+  "duration_per_take_seconds": 3.65,
+  "boom_shift_samples": 3,
+  "equivalent_path_change_cm_at_343_m_s": 6.43125,
+  "original": {
+    "speech_in_ambience_dbfs": -35.27051483404033,
+    "background_change_in_voice_db": -20.339111384129286,
+    "voice_sdr_db": 18.716879227090544
+  },
+  "shifted": {
+    "speech_in_ambience_dbfs": -27.130755320988555,
+    "background_change_in_voice_db": -20.339111384129286,
+    "voice_sdr_db": 8.455469280922607
+  },
+  "speech_leakage_change_db": 8.139759513051771,
+  "max_float_sum_error": 8.881784197001252e-16,
+  "sha256": {
+    "stems.pcm": "94ea12fa951267b95a71ec5ab61e232a3d84712d985fabcdc0c98f48fdc74bc5",
+    "PXL-Boom-Lav-AB.wav": "138991b64e41bc64fccf998ec144a5dee68576cd19365146c98c3ee87ca6a168"
+  }
+}
