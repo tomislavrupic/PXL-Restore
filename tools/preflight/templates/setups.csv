@@ -1,0 +1,1 @@
+setup_id,machine,cpu_cores,ram_gib,os_build,pxl_revision,pipeline,engine_revision,weights_sha256,runtime_manifest_ref,settings_ref,licence_ref
